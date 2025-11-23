@@ -51,22 +51,24 @@ vector<LZ77Token> lz77_compress(const vector<uint8_t>& data, size_t windowSize) 
 vector<uint8_t> lz77_decompress(const vector<LZ77Token>& tokens) {
     vector<uint8_t> output;
 
-    for (const auto& t : tokens) {
+    for (size_t index = 0; index < tokens.size(); index++) { // 基础 for 循环
+        const LZ77Token& t = tokens[index];
+
         if (t.offset == 0 && t.length == 0) {
             output.push_back(t.next);
-        }
-        else {
+        } else {
             size_t start = output.size() - t.offset;
-            for (size_t i = 0; i < t.length; i++) {
+
+            for (size_t i = 0; i < t.length; i++) {  // 基础 for 循环
                 output.push_back(output[start + i]);
             }
+
             output.push_back(t.next);
         }
     }
 
     return output;
 }
-
 // 读取二进制文件
 vector<uint8_t> readFile(const string& filename) {
     ifstream file(filename, ios::binary);
