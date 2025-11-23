@@ -1,150 +1,180 @@
 #include <iostream>
 #include <vector>
-#include <fstream>
-#include <cstdint>
+#include <string>
+#include <tuple>
 #include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <cerrno>
+#include <regex>
 
 using namespace std;
 
-// LZ77 triple
-struct LZ77Token {
-    uint16_t offset;
-    uint16_t length;
-    uint8_t next;
-};
+vector<tuple<int, int, char>> lz77Compress(const string& data, int windowSize = 15, int lookaheadSize = 15) {
+    vector<tuple<int, int, char>> result;
+    int n = data.size();
+    int i = 0;
 
-// 压缩函数
-vector<LZ77Token> lz77_compress(const vector<uint8_t>& data, size_t windowSize) {
-    vector<LZ77Token> tokens;
+    while (i < n) {
+        int best_offset = 0;
+        int best_length = 0;
+        int window_start = max(0, i - windowSize);
 
-    size_t i = 0;
-    while (i < data.size()) {
-        size_t bestLength = 0;
-        size_t bestOffset = 0;
+        for (int j = i - 1; j >= window_start; --j) {
+            if (data[j] != data[i]) continue;
 
-        // 搜索窗口范围：最多回溯 windowSize
-        size_t start = (i > windowSize) ? (i - windowSize) : 0;
-
-        // 在窗口中搜索最长匹配
-        for (size_t j = start; j < i; j++) {
-            size_t length = 0;
-            while (i + length < data.size() && data[j + length] == data[i + length]) {
-                length++;
+            int current_length = 0;
+            while ((i + current_length < n) &&
+                (j + current_length < i) &&
+                (current_length < lookaheadSize) &&
+                (data[i + current_length] == data[j + current_length])) {
+                current_length++;
             }
-            if (length > bestLength) {
-                bestLength = length;
-                bestOffset = i - j;
+
+            if (current_length > best_length ||
+                (current_length == best_length && current_length > 0 && (i - j) < best_offset)) {
+                best_length = current_length;
+                best_offset = i - j;
             }
+
+            if (best_length == lookaheadSize) break;
         }
 
-        uint8_t next = (i + bestLength < data.size()) ? data[i + bestLength] : 0;
-
-        tokens.push_back({ (uint16_t)bestOffset, (uint16_t)bestLength, next });
-
-        i += bestLength + 1;
+        char next_char = (i + best_length < n) ? data[i + best_length] : '\0';
+        result.emplace_back(best_offset, best_length, next_char);
+        i += best_length + 1;
     }
-
-    return tokens;
+    return result;
 }
 
-// 解压函数
-vector<uint8_t> lz77_decompress(const vector<LZ77Token>& tokens) {
-    vector<uint8_t> output;
+string lz77Decompress(const vector<tuple<int, int, char>>& compressed) {
+    string data;
+    for (const auto& t : compressed) {
+        int offset = get<0>(t);
+        int length = get<1>(t);
+        char ch = get<2>(t);
 
-    for (size_t index = 0; index < tokens.size(); index++) { // 基础 for 循环
-        const LZ77Token& t = tokens[index];
-
-        if (t.offset == 0 && t.length == 0) {
-            output.push_back(t.next);
-        } else {
-            size_t start = output.size() - t.offset;
-
-            for (size_t i = 0; i < t.length; i++) {  // 基础 for 循环
-                output.push_back(output[start + i]);
+        if (length > 0) {
+            int start_idx = data.size() - offset;
+            if (start_idx >= 0) {
+                for (int i = 0; i < length && (start_idx + i) < data.size(); ++i) {
+                    data += data[start_idx + i];
+                }
             }
+        }
+        if (ch != '\0') data += ch;
+    }
+    return data;
+}
 
-            output.push_back(t.next);
+string readFileToString(const string& filename) {
+    ifstream file(filename, ios::in);
+    if (!file.is_open()) {
+        perror(("Ошибка: не удалось открыть входной файл " + filename + " (пожалуйста, создайте его вручную и запишите в него содержимое)").c_str());
+        return "";
+    }
+
+    stringstream ss;
+    ss << file.rdbuf();
+    file.close();
+    return ss.str();
+}
+
+void writeCompressedToFile(const vector<tuple<int, int, char>>& compressed, const string& filename) {
+    ofstream file(filename, ios::out);
+    if (!file.is_open()) {
+        perror(("Ошибка: не удалось открыть выходной файл " + filename).c_str());
+        return;
+    }
+
+    for (size_t i = 0; i < compressed.size(); ++i) {
+        const auto& t = compressed[i];
+        int o = get<0>(t);
+        int l = get<1>(t);
+        char c = get<2>(t);
+
+        if (i > 0) file << " ";
+        if (c == '\0') {
+            file << "(" << o << "," << l << "," << "EOF" << ")";
+        }
+        else {
+            file << "(" << o << "," << l << "," << c << ")";
         }
     }
 
-    return output;
-}
-// 读取二进制文件
-vector<uint8_t> readFile(const string& filename) {
-    ifstream file(filename, ios::binary);
-    return vector<uint8_t>((istreambuf_iterator<char>(file)), istreambuf_iterator<char>());
+    file.close();
+    cout << "\nРезультат сжатия успешно записан в файл " << filename << endl;
 }
 
-// 写二进制文件
-void writeFile(const string& filename, const vector<uint8_t>& data) {
-    ofstream file(filename, ios::binary);
-    file.write((char*)data.data(), data.size());
-}
+vector<tuple<int, int, char>> parseCompressedFile(const string& filename) {
+    vector<tuple<int, int, char>> result;
+    string content = readFileToString(filename);
+    if (content.empty()) return result;
 
-// 写压缩结果到文件
-void writeCompressed(const string& filename, const vector<LZ77Token>& tokens) {
-    ofstream file(filename, ios::binary);
-    uint32_t count = tokens.size();
-    file.write((char*)&count, sizeof(count));
+    regex pattern(R"(\((\d+),(\d+),([^)]*)\))");
+    smatch matches;
 
-    for (auto& t : tokens) {
-        file.write((char*)&t.offset, sizeof(t.offset));
-        file.write((char*)&t.length, sizeof(t.length));
-        file.write((char*)&t.next, sizeof(t.next));
+    auto it = content.cbegin();
+    while (regex_search(it, content.cend(), matches, pattern)) {
+        if (matches.size() == 4) {
+            int o = stoi(matches[1]);
+            int l = stoi(matches[2]);
+            string c_str = matches[3];
+            char c = (c_str == "EOF") ? '\0' : c_str[0];
+            result.emplace_back(o, l, c);
+        }
+        it = matches.suffix().first;
     }
-}
 
-// 读压缩文件
-vector<LZ77Token> readCompressed(const string& filename) {
-    ifstream file(filename, ios::binary);
-
-    uint32_t count;
-    file.read((char*)&count, sizeof(count));
-
-    vector<LZ77Token> tokens(count);
-    for (uint32_t i = 0; i < count; i++) {
-        file.read((char*)&tokens[i].offset, sizeof(uint16_t));
-        file.read((char*)&tokens[i].length, sizeof(uint16_t));
-        file.read((char*)&tokens[i].next, sizeof(uint8_t));
-    }
-    return tokens;
+    return result;
 }
 
 int main() {
-    setlocale(LC_ALL, "");
+    const string input_filename = "input.txt";
+    const string compressed_filename = "compressed_output.txt";
+    const string decompressed_filename = "decompressed_output.txt";
 
-    cout << "请选择操作: 1-压缩  2-解压\n> ";
-    int op;
-    cin >> op;
-
-    string inFile, outFile;
-    cout << "请输入输入文件名: ";
-    cin >> inFile;
-
-    cout << "请输入输出文件名: ";
-    cin >> outFile;
-
-    if (op == 1) {
-        size_t windowSize;
-        cout << "请输入窗口大小（如 4096）: ";
-        cin >> windowSize;
-
-        auto data = readFile(inFile);
-        auto tokens = lz77_compress(data, windowSize);
-        writeCompressed(outFile, tokens);
-
-        cout << "压缩完成！共输出 " << tokens.size() << " 个三元组。\n";
+    // ===================== Процесс сжатия =====================
+    cout << "=== Начало сжатия ===" << endl;
+    string file_content = readFileToString(input_filename);
+    if (file_content.empty()) {
+        cout << "Сжатие не удалось: не удалось прочитать входной файл." << endl;
+        return 1;
     }
-    else if (op == 2) {
-        auto tokens = readCompressed(inFile);
-        auto data = lz77_decompress(tokens);
-        writeFile(outFile, data);
+    cout << "Чтение успешно завершено, содержимое: \"" << file_content << "\"" << endl;
 
-        cout << "解压完成！输出文件已写入。\n";
+    vector<tuple<int, int, char>> compressed_data = lz77Compress(file_content);
+    cout << "\nСжатие завершено! Результат:" << endl;
+    for (const auto& t : compressed_data) {
+        cout << "(" << get<0>(t) << "," << get<1>(t) << "," << get<2>(t) << ") ";
+    }
+    cout << "\nКоличество триплетов после сжатия: " << compressed_data.size() << endl;
+
+    writeCompressedToFile(compressed_data, compressed_filename);
+
+    // ===================== Процесс декомпрессии =====================
+    cout << "\n\n=== Начало декомпрессии ===" << endl;
+    vector<tuple<int, int, char>> parsed_data = parseCompressedFile(compressed_filename);
+    if (parsed_data.empty()) {
+        cout << "Декомпрессия не удалось: не удалось разобрать сжатый файл." << endl;
+        return 1;
+    }
+    cout << "Разбор сжатого файла успешно завершен, всего " << parsed_data.size() << " триплетов." << endl;
+
+    string decompressed_content = lz77Decompress(parsed_data);
+    cout << "\nДекомпрессия завершена! Результат:" << endl;
+    cout << "Декомпрессированное содержимое: \"" << decompressed_content << "\"" << endl;
+
+    ofstream out(decompressed_filename);
+    if (out.is_open()) {
+        out << decompressed_content;
+        out.close();
+        cout << "\nРезультат декомпрессии записан в файл " << decompressed_filename << endl;
     }
     else {
-        cout << "无效操作。\n";
+        perror(("Ошибка: не удалось записать в файл декомпрессии " + decompressed_filename).c_str());
     }
 
+    cout << "\n=== Процесс завершен ===" << endl;
     return 0;
 }
